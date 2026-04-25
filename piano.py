@@ -19,6 +19,8 @@ class PianoApp:
         self.active_notes = set()
         self.note_sounds = {}
         self.playing_notes = {}
+        self.pending_stops = {}
+        self.DEBOUNCE_DELAY = 80
         
     def initialize_audio(self):
         pygame.mixer.init(frequency=44100, size=-16, channels=2, buffer=512)
@@ -47,7 +49,7 @@ class PianoApp:
         
         self.key_map = {note[3]: note for note in self.notes}
         
-    def generate_sound(self, frequency, duration=1.0, volume=0.5):
+    def generate_sound(self, frequency, duration=5.0, volume=0.5):
         sample_rate = 44100
         t = np.linspace(0, duration, int(sample_rate * duration), endpoint=False)
         
@@ -57,12 +59,13 @@ class PianoApp:
         
         attack = int(0.05 * sample_rate)
         decay = int(0.1 * sample_rate)
-        release = int(0.3 * sample_rate)
+        sustain_level = 0.8
+        release = int(0.5 * sample_rate)
         
-        envelope = np.ones_like(wave)
+        envelope = np.ones_like(wave) * sustain_level
         envelope[:attack] = np.linspace(0, 1, attack)
-        envelope[attack:attack+decay] = np.linspace(1, 0.8, decay)
-        envelope[-release:] = np.linspace(0.8, 0, release)
+        envelope[attack:attack+decay] = np.linspace(1, sustain_level, decay)
+        envelope[-release:] = np.linspace(sustain_level, 0, release)
         
         wave = wave * envelope
         wave = wave * volume
@@ -183,7 +186,29 @@ class PianoApp:
         if channel:
             self.playing_notes[note_name] = channel
             
-    def stop_note(self, event, note_name):
+    def stop_note(self, event, note_name, delayed=False):
+        if note_name not in self.active_notes:
+            return
+        
+        if delayed:
+            if note_name in self.pending_stops:
+                self.root.after_cancel(self.pending_stops[note_name])
+            
+            def do_stop():
+                if note_name in self.pending_stops:
+                    del self.pending_stops[note_name]
+                self._do_stop_note(note_name)
+            
+            self.pending_stops[note_name] = self.root.after(
+                self.DEBOUNCE_DELAY, do_stop
+            )
+        else:
+            if note_name in self.pending_stops:
+                self.root.after_cancel(self.pending_stops[note_name])
+                del self.pending_stops[note_name]
+            self._do_stop_note(note_name)
+    
+    def _do_stop_note(self, note_name):
         if note_name not in self.active_notes:
             return
         
@@ -210,6 +235,12 @@ class PianoApp:
         if key in self.key_map:
             note_info = self.key_map[key]
             note_name = note_info[0]
+            
+            if note_name in self.pending_stops:
+                self.root.after_cancel(self.pending_stops[note_name])
+                del self.pending_stops[note_name]
+                return
+            
             self.play_note(None, note_name, note_info)
             
     def on_key_release(self, event):
@@ -220,7 +251,7 @@ class PianoApp:
         if key in self.key_map:
             note_info = self.key_map[key]
             note_name = note_info[0]
-            self.stop_note(None, note_name)
+            self.stop_note(None, note_name, delayed=True)
 
 def main():
     root = tk.Tk()
